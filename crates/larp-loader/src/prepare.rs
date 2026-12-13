@@ -12,6 +12,13 @@ pub enum PrepareError {
     Patch(&'static str),
 }
 
+/// A Series S `Pool` arena resized by [`prepare`], in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeriesSPool {
+    pub from: u64,
+    pub to: u64,
+}
+
 /// A patched copy of an image plus everything we need from the original.
 #[derive(Debug, Clone)]
 pub struct PreparedImage {
@@ -22,6 +29,8 @@ pub struct PreparedImage {
     pub bytes: Vec<u8>,
     /// BLAKE3 of the original bytes: identifies the exact build.
     pub original_hash: blake3::Hash,
+    /// Set when the title's Series S console memory record was tuned.
+    pub series_s_pool: Option<SeriesSPool>,
 }
 
 impl PreparedImage {
@@ -40,7 +49,12 @@ impl PreparedImage {
 /// * TLS callback pointer cleared: the OS still allocates static TLS for
 ///   the image, but callbacks only run when we call them (after binding);
 ///   its base relocation is made a no-op so the 0 survives a rebase;
-/// * `FORCE_INTEGRITY` cleared, checksum zeroed: the copy is unsigned.
+/// * `FORCE_INTEGRITY` cleared, checksum zeroed: the copy is unsigned;
+/// * the Series S console memory record's `Pool` arena is grown from 258 to
+///   596 MiB, with the record's total raised by the same delta, so the title
+///   sizes its pool for this laptop instead of a Series X (see
+///   [`patch_series_s_pool`]). Game Physical and Game External keep their
+///   lean Series S values.
 pub fn prepare(original: &[u8]) -> Result<PreparedImage, PrepareError> {
     let info = ImageInfo::parse(original)?;
     let mut bytes = original.to_vec();
@@ -108,15 +122,58 @@ pub fn prepare(original: &[u8]) -> Result<PreparedImage, PrepareError> {
         }
     }
 
+    let series_s_pool = patch_series_s_pool(&mut bytes);
+
     Ok(PreparedImage {
         info,
         bytes,
         original_hash: blake3::hash(original),
+        series_s_pool,
     })
 }
 
 /// Size of an IMAGE_IMPORT_DESCRIPTOR in the PE file.
 const IMPORT_DESCRIPTOR_SIZE: u32 = 20;
+
+/// File offset of the Series S record in the title's XMem console memory
+/// table: one 0x50-byte record per console model, each led by its total.
+const SERIES_S_RECORD: usize = 0x618_5050;
+const SERIES_S_RECORD_SIZE: usize = 0x50;
+/// The `Pool` field's offset within a record.
+const RECORD_POOL: usize = 0x30;
+/// Stock Series S values: total 8572 MiB, Pool 258 MiB, Game Physical
+/// 1277 MiB, Game External 4722 MiB.
+const SERIES_S_TOTAL: u64 = 0x2_17C0_0000;
+const SERIES_S_POOL: u64 = 0x1020_0000;
+/// The tuned `Pool`: 596 MiB, the Series X figure the title's stream budget
+/// already assumes, without Series X's heavier physical/external limits.
+const SERIES_S_POOL_TUNED: u64 = 0x2540_0000;
+
+/// Grows the Series S `Pool` arena by 338 MiB (258 -> 596 MiB) and adds the
+/// same delta to the record's total.
+///
+/// Only a record whose total and `Pool` both match the stock Series S values
+/// is touched, so another build (or an already patched copy) passes through
+/// unchanged. `None` if this image has no such table.
+fn patch_series_s_pool(bytes: &mut [u8]) -> Option<SeriesSPool> {
+    let end = SERIES_S_RECORD + SERIES_S_RECORD_SIZE;
+    patch_series_s_record(bytes.get_mut(SERIES_S_RECORD..end)?)
+}
+
+/// The record-local half of [`patch_series_s_pool`], testable on its own.
+fn patch_series_s_record(record: &mut [u8]) -> Option<SeriesSPool> {
+    let total = layout::read_u64(record, 0)?;
+    let pool = layout::read_u64(record, RECORD_POOL)?;
+    if total != SERIES_S_TOTAL || pool != SERIES_S_POOL {
+        return None;
+    }
+    write_u64(record, RECORD_POOL, SERIES_S_POOL_TUNED).ok()?;
+    write_u64(record, 0, total + (SERIES_S_POOL_TUNED - pool)).ok()?;
+    Some(SeriesSPool {
+        from: pool,
+        to: SERIES_S_POOL_TUNED,
+    })
+}
 
 /// Every `IMAGE_REL_BASED_DIR64` base relocation: (file offset of its entry,
 /// RVA it patches). Empty if the image has no readable relocation table.
@@ -251,6 +308,49 @@ mod tests {
             [(DATA + 10, 0xffff_fff8)]
         );
         assert_eq!(u16_at(&prepared.bytes, DATA + 8), 0xa010);
+    }
+
+    #[test]
+    fn the_series_s_pool_grows_and_the_lean_limits_stay() {
+        let mut record = [0u8; SERIES_S_RECORD_SIZE];
+        write_u64(&mut record, 0, SERIES_S_TOTAL).unwrap();
+        write_u64(&mut record, 0x18, 0x4FD0_0000).unwrap(); // Game Physical
+        write_u64(&mut record, RECORD_POOL, SERIES_S_POOL).unwrap();
+        write_u64(&mut record, 0x40, 0x1_2720_0000).unwrap(); // Game External
+
+        let patch = patch_series_s_record(&mut record);
+
+        assert_eq!(
+            patch,
+            Some(SeriesSPool {
+                from: 258 << 20,
+                to: 596 << 20,
+            })
+        );
+        assert_eq!(layout::read_u64(&record, RECORD_POOL), Some(596 << 20));
+        assert_eq!(layout::read_u64(&record, 0), Some(SERIES_S_TOTAL + (338 << 20)));
+        assert_eq!(layout::read_u64(&record, 0x18), Some(0x4FD0_0000));
+        assert_eq!(layout::read_u64(&record, 0x40), Some(0x1_2720_0000));
+    }
+
+    #[test]
+    fn a_record_that_does_not_match_stock_series_s_is_untouched() {
+        let mut record = [0u8; SERIES_S_RECORD_SIZE];
+        write_u64(&mut record, 0, SERIES_S_TOTAL).unwrap();
+        write_u64(&mut record, RECORD_POOL, 0x2540_0000).unwrap(); // already tuned
+        assert_eq!(patch_series_s_record(&mut record), None);
+        assert_eq!(layout::read_u64(&record, 0), Some(SERIES_S_TOTAL));
+
+        write_u64(&mut record, 0, 0x2_2CE0_0000).unwrap(); // Series X total
+        write_u64(&mut record, RECORD_POOL, SERIES_S_POOL).unwrap();
+        assert_eq!(patch_series_s_record(&mut record), None);
+        assert_eq!(layout::read_u64(&record, RECORD_POOL), Some(SERIES_S_POOL));
+    }
+
+    #[test]
+    fn a_small_image_has_no_console_table_to_patch() {
+        let prepared = prepare(&image(0x1000, 0x1000, &[0xa010, 0])).unwrap();
+        assert_eq!(prepared.series_s_pool, None);
     }
 
     #[test]

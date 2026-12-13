@@ -159,6 +159,15 @@ Why each choice:
   the real figure. Omit it if the system already reports 1024 MiB, or if your carve-out is larger.
 - Series S DLAA is unsupported above 2560x1440 and is fragile on APUs; stay at 1080p.
 
+The loader also tunes the title's own console memory table. `crates/larp-loader/src/prepare.rs`
+rewrites the Series S record at image file offset `0x6185050`: `Pool` grows from 258 to 596 MiB
+(`0x10200000` -> `0x25400000`, the Series X figure the stream budget below already assumes) and the
+record total rises by the same 338 MiB. Game Physical (1277 MiB) and Game External (4722 MiB) keep
+their lean Series S values. The rewrite is byte-checked: it happens only when the record total and
+`Pool` still hold the stock Series S values, so a different build or an already patched image is
+left alone. The prepared image is regenerated on the next launch when the bytes differ, and the
+run prints `console pool   Series S 258 MiB -> 596 MiB` when it applies.
+
 `settings.ini` (under `<data>/<TitleId>/settings.ini`):
 
 ```ini

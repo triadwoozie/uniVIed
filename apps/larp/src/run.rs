@@ -28,6 +28,13 @@ pub fn run(
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
     }
+    if let Some(pool) = prepared.series_s_pool {
+        println!(
+            "console pool   Series S {} MiB -> {} MiB",
+            pool.from >> 20,
+            pool.to >> 20
+        );
+    }
 
     let images = cfg.cache_subdir("images")?;
     larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);

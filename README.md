@@ -230,6 +230,31 @@ Concurrency on this machine:
 - Keep ray tracing off. The profile targets the 16 GiB unified pool, not a discrete GPU.
 - Full rationale and per-key notes are in [docs/AMD-APU-TUNING.md](docs/AMD-APU-TUNING.md).
 
+### Measured result on the reference laptop
+
+Run on 2026-12-13 with `--console series-s --auto-a --stream-budget 2200`,
+`LARP_F16_NATIVE=0`, 1920x1080 borderless, ray tracing off:
+
+- Startup pipeline preload: 91,895 of 95,557 queued pipelines hit cached blobs; 3,662 were
+  compiled. With `LARP_PIPELINE_WORKERS=6` the cold queue drained in 2m53s; the next run at the
+  default 4 workers drained the same queue in 16s because the driver cache was warm. Six workers
+  were safe only while the title sat on its loading screen (`avail_phys_mb` about 10.9 GiB at
+  start); keep the default 4 for live play.
+- Loading and menus hold 30 fps at 33.3 ms/frame. The intro scene rendered at 13.5 to 14.2 fps
+  (70 to 75 ms/frame) with 2,300 to 3,000 draws per frame and about 12 MB per frame written into
+  the fed graphics heap.
+- The title stayed inside the 16 GiB pool: system memory peaked at 3.8 GiB in use, no OOM kill,
+  and no new crash log. Earlier `series-s` runs died in intro prestream at about 2m22s of game
+  time; this run was still rendering the intro after about 9 minutes.
+- `LARP_F16_NATIVE=0` emulates the missing native half-float path. It changes the translated
+  DXIL, so the existing blob entries miss and the queue recompiles; it does not select a separate
+  `blobs-<hash>` directory. The cutscene mouth/jaw test is still visual and has not been captured
+  successfully (X11 grabs of the scene came back black).
+- Static note for the 258 MiB Pool crash: the XMem console size table gives `Pool` 258 MiB on
+  Series S (`0x10200000`) and 596 MiB on Series X (`0x25400000`), matching the crash logs
+  exactly. Raising it on Series S would need a layer-side `prepare()` patch, because the prepared
+  image is regenerated from the original on every launch.
+
 ## Workspace Layout and Documentation Links
 
 The workspace is a Rust workspace (`resolver = "3"`, edition 2024, Rust 1.88 minimum, pinned to
