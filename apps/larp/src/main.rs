@@ -177,6 +177,10 @@ enum Command {
         /// The console model the title sees (device type, memory).
         #[arg(long, value_enum, default_value_t = Console::SeriesX)]
         console: Console,
+        /// Press A at the title's start and title prompts for the first
+        /// 45 seconds of input (same as `LARP_AUTO_A=1`).
+        #[arg(long)]
+        auto_a: bool,
         /// Target in MB for lowering texture and geometry category budgets,
         /// relative to the console's streaming pool. The native total pool
         /// stays available for required loads. The title drops levels to fit
@@ -293,6 +297,7 @@ fn main() -> Result<()> {
             strict,
             execute,
             console,
+            auto_a,
             stream_budget,
             card_budget,
             title_args,
@@ -301,6 +306,13 @@ fn main() -> Result<()> {
             if execute {
                 mods::start_ultrawide(exe.parent());
                 mods::load_mods();
+            }
+            if auto_a {
+                // SAFETY: set before the title starts; the only reader is
+                // the input poll thread (`larp_hle` gameinput), which this
+                // call starts later. On Windows the standard library sets
+                // the variable under its own lock with SetEnvironmentVariableW.
+                unsafe { std::env::set_var("LARP_AUTO_A", "1") };
             }
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }

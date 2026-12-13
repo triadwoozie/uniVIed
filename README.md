@@ -139,11 +139,16 @@ Steps:
    ```bash
    LARP_FSR_PATH="$HOME/.local/share/vodka/fsr" \
      bash linux/run.sh "/path/to/title" -- \
-       --console series-s --stream-budget 3072
+       --console series-s --stream-budget 3072 --auto-a
    ```
 
 5. Keep the frame visible while it runs. Do not background, `nohup` or detach the game process. Run
    it in a terminal so progress and the first errors are visible.
+
+`--auto-a` (same as `LARP_AUTO_A=1`) presses A every 500 ms for the first 45 seconds of input, so
+the title's start and title prompts pass without a controller. The press is added only to the pad
+the title reads, after keyboard and real controllers are merged, so it neither changes the prompt
+icons nor holds A during normal play. Leave it off once the title screens are done.
 
 Notes specific to this machine class:
 
@@ -170,7 +175,8 @@ upscaling, and the stream budget is trimmed to fit the shared pool.
 LARP_FSR_PATH="$HOME/.local/share/vodka/fsr" \
   bash linux/run.sh "/path/to/title" -- \
     --console series-s \
-    --stream-budget 3072
+    --stream-budget 3072 \
+    --auto-a
 ```
 
 Start with `--stream-budget` between 2500 and 3500 MB. Use `--card-budget 1024` only when the UMA

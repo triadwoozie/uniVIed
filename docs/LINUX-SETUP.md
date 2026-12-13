@@ -153,6 +153,7 @@ The wrapper reads these variables (all verified in `linux/common.sh` and `linux/
 | `LARP_LINUX_CACHE` / `LARP_CACHE_DIR` | Cache root; defaults to `$XDG_CACHE_HOME/vodka`. |
 | `LARP_GAME_EXE` | Default game path when none is passed. |
 | `LARP_FSR_PATH`, `LARP_DLSS_PATH`, `LARP_STREAMLINE_DIR`, `LARP_XESS_PATH`, `LARP_SDL_PATH`, `LARP_MODS_DIR`, `LARP_MNK_BINDINGS` | Absolute Linux paths; the wrapper converts them to `Z:` Windows paths. |
+| `LARP_AUTO_A` | `1` (or the `--auto-a` launch option) presses A every 500 ms for the first 45 seconds of input, so title/start prompts pass without a controller. Unset or `0` disables it. |
 
 The wrapper sets `LARP_DATA_DIR`, `LARP_CACHE_DIR`, and `LARP_SHADER_REPLACE` itself (converted to
 Windows paths), and sets `VKD3D_CONFIG=pipeline_library_app_cache` so `vkd3d-proton` can reuse its

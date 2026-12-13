@@ -477,6 +477,68 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
     }
 }
 
+/// Opt-in (`LARP_AUTO_A=1`, the `--auto-a` flag): for the first
+/// [`AUTO_A_WINDOW`] of input, A is pressed every [`AUTO_A_PERIOD`] and
+/// held for [`AUTO_A_HOLD`], so the title's start and title prompts pass
+/// without a controller. Added to the pad the title reads after the host
+/// activity was noted, so it never switches the prompt icons.
+const AUTO_A_WINDOW: Duration = Duration::from_secs(45);
+const AUTO_A_PERIOD: Duration = Duration::from_millis(500);
+const AUTO_A_HOLD: Duration = Duration::from_millis(150);
+
+fn auto_a_enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        !(v.is_empty()
+            || v.eq_ignore_ascii_case("0")
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("no"))
+    })
+}
+
+fn auto_a_down(since: Duration) -> bool {
+    since < AUTO_A_WINDOW && since.as_nanos() % AUTO_A_PERIOD.as_nanos() < AUTO_A_HOLD.as_nanos()
+}
+
+fn auto_a(pad: PadState) -> PadState {
+    static ENABLED: LazyLock<bool> =
+        LazyLock::new(|| auto_a_enabled(std::env::var("LARP_AUTO_A").ok().as_deref()));
+    if !*ENABLED || !auto_a_down(START.elapsed()) {
+        return pad;
+    }
+    PadState { buttons: pad.buttons | A, ..pad }
+}
+
+#[cfg(test)]
+mod auto_a_tests {
+    use super::{auto_a_down, auto_a_enabled, AUTO_A_HOLD, AUTO_A_PERIOD, AUTO_A_WINDOW};
+    use std::time::Duration;
+
+    #[test]
+    fn auto_a_enabled_reads_the_flag_the_usual_way() {
+        assert!(auto_a_enabled(Some("1")));
+        assert!(auto_a_enabled(Some(" on ")));
+        assert!(auto_a_enabled(Some("TRUE")));
+        for off in [None, Some(""), Some("  "), Some("0"), Some("off"), Some("False"), Some("no")] {
+            assert!(!auto_a_enabled(off), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn auto_a_pulses_inside_the_window_only() {
+        assert!(auto_a_down(Duration::ZERO));
+        assert!(auto_a_down(AUTO_A_HOLD - Duration::from_millis(1)));
+        assert!(!auto_a_down(AUTO_A_HOLD));
+        assert!(!auto_a_down(AUTO_A_PERIOD - Duration::from_millis(1)));
+        assert!(auto_a_down(AUTO_A_PERIOD));
+        assert!(auto_a_down(AUTO_A_PERIOD + AUTO_A_HOLD - Duration::from_millis(1)));
+        assert!(!auto_a_down(AUTO_A_PERIOD + AUTO_A_HOLD));
+        assert!(!auto_a_down(AUTO_A_WINDOW));
+        assert!(!auto_a_down(Duration::from_secs(600)));
+    }
+}
+
 /// A virtual Xbox pad may translate A to B or to a trigger (#309). Keep
 /// recent host edges even before the first HID report. A steady pedal or
 /// stick is not evidence of a remap.
@@ -1616,6 +1678,7 @@ impl Hub {
         let keys = record_keys(keys);
         let host_pad = joined_input(mode, &pads, hid_ps_pad);
         let (pad, keys) = menu_input(host_pad, perf_key(keys));
+        let pad = auto_a(pad);
         let events = self.state().poll(&self.devices, pad, keys);
         stats::polled();
         self.deliver(events);
