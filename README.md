@@ -25,7 +25,8 @@ and publisher.
 
 ## What uniVIed Changes
 
-The fork currently carries two runtime edits against `v0.7.0`, both in the RDNA 2 classification:
+The fork currently carries runtime edits against `v0.7.0` in the device classification and in the
+unified-memory copy policy:
 
 - `rdna2_device` in `crates/larp-shader/src/emit/mod.rs` includes `0x1681`. Upstream excludes APU
   graphics from its RDNA 2 table by PCI device ID. With the fork's entry, the Radeon 680M/660M
@@ -34,6 +35,16 @@ The fork currently carries two runtime edits against `v0.7.0`, both in the RDNA 
 - `glass_safe_device` in `crates/larp-gpu/src/pipeline/make.rs` includes `0x1681`. This is a
   separate table from `rdna2_device`; adding the device here makes the car-glass prepass run by
   default without `LARP_AMD_GLASS_PREPASS=1`.
+- On a host whose memory is UMA (`D3D12_FEATURE_ARCHITECTURE1::UMA`) and whose D3D12 reports GPU
+  upload heaps the CPU can map, the two direct copy paths now default on: `LARP_HEAP_DIRECT`
+  (heap-feed announcements written in place) and `LARP_OBJECT_DIRECT` (buffer-object copies
+  written in place). A host without those heaps still uses the copy queue. Set either variable to
+  `0` to turn it off. The resolved state is logged once at startup as
+  `host device: unified memory copy policy` with `uma`, `gpu_upload_heaps`, `heap_direct` and
+  `object_direct`.
+- The host sweep, once a second, now calls `port_heap::collect` to hand mimalloc's freed arena
+  pages back to the system, but only while the card's use is over its target or its budget is
+  tight. Idle hosts do not pay for it.
 
 The rest of the fork is documentation and Linux workflow:
 
@@ -57,19 +68,18 @@ Landed:
 
 - Native RDNA 2 classification for Rembrandt `0x1681`, in both the shader device table and the
   car-glass prepass table.
+- Unified-memory defaults: `LARP_HEAP_DIRECT` and `LARP_OBJECT_DIRECT` are on by default where
+  the host is UMA and offers CPU-mapped GPU upload heaps, and the host sweep purges mimalloc's
+  arenas under real card pressure. Both have environment opt-outs.
 - A Linux command-line workflow that runs the upstream `vodka.exe` directly, without the Windows
   launcher, PowerShell scripts, or the Agility SDK.
 - Fork documentation and machine-specific build/cache rules.
 
-Under evaluation, not enabled by default:
+Still under evaluation:
 
-- Turning the existing GPU upload direct paths on automatically on unified-memory hosts. The tree
-  already implements `LARP_HEAP_DIRECT` (announcements written in place in a CPU-mapped GPU upload
-  heap) and `LARP_OBJECT_DIRECT` (buffer-object copies written in place). Both remove a redundant
-  host shadow and a queued copy, but both are opt-in until they have been tested on `gfx1035` under
-  `vkd3d-proton`. See Tier 1 in [docs/PORTING-AUDIT.md](docs/PORTING-AUDIT.md).
-- Forcing mimalloc to return freed arena pages during the existing host sweep, but only under a
-  real memory-pressure signal. See Tier 1 in the same audit.
+- Further card-budget tuning, the texture placement experiments, and the pipeline-worker changes
+  that need more than 16 GiB to pay off. See Tiers 2 and 3 in
+  [docs/PORTING-AUDIT.md](docs/PORTING-AUDIT.md).
 
 Not planned:
 

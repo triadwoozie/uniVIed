@@ -271,6 +271,10 @@ pub(crate) struct Host {
     adapter: Option<IDXGIAdapter3>,
     /// Use the unoptimized tiled-shadow shader on affected Blackwell drivers.
     shadow_od: bool,
+    /// The adapter's memory is the system's (`D3D12_FEATURE_ARCHITECTURE1::UMA`):
+    /// a CPU-mapped GPU upload heap is the same physical memory as host RAM,
+    /// so the direct copy paths may be the default ([`uma_direct_allowed`]).
+    pub(crate) uma: bool,
 }
 
 // SAFETY: D3D12 devices, queues, fences and descriptor heaps are
@@ -788,6 +792,13 @@ fn sweep() {
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
+    // The card at its target, or its budget tight: give the arenas' freed
+    // pages back now rather than at the deferred purge (victory's
+    // `port_heap::collect`, f4dbda3a). Forced only while over the target.
+    let over = crate::cardmem::figures().is_some_and(|f| f.used > f.target());
+    if over || crate::cardmem::tight_budget() {
+        crate::port_heap::collect(over);
+    }
 }
 
 /// The number of the last submission finished (waited for, or landed).
@@ -1835,6 +1846,26 @@ pub(crate) fn shadow_od() -> bool {
     HOST.get().and_then(Option::as_ref).is_some_and(|host| host.shadow_od)
 }
 
+/// The host if it has been made, without making it.
+pub(crate) fn made_host() -> Option<&'static Host> {
+    HOST.get().and_then(Option::as_ref)
+}
+
+/// `LARP_HEAP_DIRECT` / `LARP_OBJECT_DIRECT`: `Some(true)` when set on,
+/// `Some(false)` for an explicit off, `None` when unset (the UMA default).
+pub(crate) fn direct_switch(value: Option<&str>) -> Option<bool> {
+    let value = value?;
+    let value = value.trim().to_ascii_lowercase();
+    Some(!matches!(value.as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// Whether the direct copy paths are on by default: the host's memory is
+/// UMA and its D3D12 has GPU upload heaps that the CPU maps. `None` until
+/// the host is made; a caller that sees no host must not cache a false.
+pub(crate) fn uma_direct_allowed() -> Option<bool> {
+    made_host().map(|host| host.uma && host.card_mapped_supported())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HostUse {
     Gameplay,
@@ -1868,19 +1899,37 @@ pub(crate) fn host() -> Option<&'static Host> {
 }
 
 fn host_for(usage: HostUse) -> Option<&'static Host> {
-    HOST.get_or_init(|| match create(usage) {
-        Ok(host) => {
-            if usage == HostUse::Gameplay {
-                sample_shadow_ram(false);
+    let host = HOST
+        .get_or_init(|| match create(usage) {
+            Ok(host) => {
+                if usage == HostUse::Gameplay {
+                    sample_shadow_ram(false);
+                }
+                Some(host)
             }
-            Some(host)
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "host device: no D3D12 device; command lists will not run");
-            None
-        }
-    })
-    .as_ref()
+            Err(e) => {
+                tracing::error!(error = %e, "host device: no D3D12 device; command lists will not run");
+                None
+            }
+        })
+        .as_ref();
+    if let Some(host) = host {
+        // Once, after the device exists: resolving the switches needs the
+        // UMA flag and the GPU upload heap probe, both on `Host`.
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| {
+            let heap_direct = crate::heapfeed::direct_wanted();
+            let object_direct = crate::bufobj::direct_wanted();
+            tracing::info!(
+                uma = host.uma,
+                gpu_upload_heaps = host.card_mapped_supported(),
+                heap_direct,
+                object_direct,
+                "host device: unified memory copy policy"
+            );
+        });
+    }
+    host
 }
 
 // Reject WARP even when a driver reports it without the software flag.
@@ -1889,7 +1938,7 @@ fn hardware_adapter(desc: &DXGI_ADAPTER_DESC1) -> bool {
         && (desc.VendorId, desc.DeviceId) != (0x1414, 0x8c)
 }
 
-type SelectedDevice = (ID3D12Device, IDXGIAdapter1, DXGI_ADAPTER_DESC1);
+type SelectedDevice = (ID3D12Device, IDXGIAdapter1, DXGI_ADAPTER_DESC1, bool);
 
 /// Use the launcher's high-performance ordering. Older DXGI and some
 /// Wine versions only provide EnumAdapters1, in display order. Prefer
@@ -1923,7 +1972,9 @@ fn select_device(usage: HostUse) -> windows::core::Result<SelectedDevice> {
     let mut last_error = None;
     let usable = adapters.into_iter().filter_map(|(adapter, desc)| {
         match checked_device(&adapter, desc.VendorId, usage) {
-            Ok((device, integrated)) => Some(((device, adapter, desc), integrated)),
+            // The flag is part of the selected device: the caller stores it
+            // on `Host` and the direct copy policy reads it there.
+            Ok((device, integrated)) => Some(((device, adapter, desc, integrated), integrated)),
             Err(error) => {
                 tracing::warn!(vendor = desc.VendorId, device = desc.DeviceId, %error, "host device: skipping unsupported adapter");
                 last_error = Some(error);
@@ -2140,7 +2191,7 @@ fn create(usage: HostUse) -> windows::core::Result<Host> {
                 ),
             }
         }
-        let (device, selected, desc) = select_device(usage)?;
+        let (device, selected, desc, uma) = select_device(usage)?;
         let adapter = selected.cast::<IDXGIAdapter3>().ok();
         let nvidia = desc.VendorId == 0x10de;
         let amd = desc.VendorId == 0x1002;
@@ -2269,6 +2320,7 @@ fn create(usage: HostUse) -> windows::core::Result<Host> {
             presenter: Mutex::new(None),
             adapter,
             shadow_od,
+            uma,
         })
     }
 }

@@ -10,6 +10,9 @@ publish.workspace = true
 [dependencies]
 blake3.workspace = true
 zlib-rs.workspace = true
+# The arenas `port_heap::collect` purges. No API use: the dependency puts the
+# library on the link line so `mi_collect` resolves for every binary.
+mimalloc.workspace = true
 tracing.workspace = true
 larp-tracy.workspace = true
 anyhow.workspace = true

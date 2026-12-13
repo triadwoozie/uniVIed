@@ -1,4 +1,4 @@
-//! `LARP_HEAP_DIRECT=1` (opt-in, default off; LarpCity #5707, after Nipeno's
+//! `LARP_HEAP_DIRECT` (default on for UMA hosts; LarpCity #5707, after Nipeno's
 //! `RicerBoy/DropItLikeItsHot#289` design): the fed heap's card buffer in
 //! card memory the CPU maps (GPU_UPLOAD, `Shadow::fed_copy`), and an
 //! announcement written into it in place where that is as safe as the
@@ -59,17 +59,26 @@ use std::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Relaxed, Orderin
 /// size from address 0.
 const SPAN: usize = 64 << 10;
 
-/// `LARP_HEAP_DIRECT=1` (opt-in, default off): whether the fed heap is requested
-/// in CPU-mapped card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`). Hosts without GPU
-/// upload heaps fall back to the copy queue regardless. Read once.
+/// `LARP_HEAP_DIRECT`: whether the fed heap is requested in CPU-mapped card
+/// memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`). Default on when the host is UMA
+/// and has GPU upload heaps; `0`, `off`, `false` or `no` turns it off, any
+/// other value turns it on. Hosts without GPU upload heaps fall back to the
+/// copy queue regardless. Read once, after the host exists.
 pub(crate) fn wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("LARP_HEAP_DIRECT").is_ok_and(|v| {
-            let v = v.trim();
-            v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
-        })
-    })
+    if let Some(&on) = ON.get() {
+        return on;
+    }
+    let on = match crate::host::direct_switch(std::env::var("LARP_HEAP_DIRECT").ok().as_deref()) {
+        Some(on) => on,
+        None => match crate::host::uma_direct_allowed() {
+            Some(on) => on,
+            // No host yet: answer for this call, but do not pin the answer.
+            None => return false,
+        },
+    };
+    let _ = ON.set(on);
+    on
 }
 
 /// Whether the fed heap may be made in CPU-mapped card memory: requires

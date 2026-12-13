@@ -149,15 +149,14 @@ paths that are write-only:
   place at write-lock close (`shadow/objdirect.rs`). No upload staging copy.
 
 Both are correct by construction under the existing stripe and epoch protocol,
-both are currently opt-in, and both already account as `Place::Card`.
+and both already account as `Place::Card`.
 
-Recommended change: make both default on when the host reports UMA and
+Landed: both default on when the host reports UMA and
 `card_mapped_supported()` is true, with `=0` as the explicit off switch. The
-UMA bit is already queried in `checked_device` (`host.rs:1993`:
-`D3D12_FEATURE_ARCHITECTURE1.UMA`) and then discarded; store it on `Host` next
-to the `shadow_od` field (`host.rs:273`) and expose `Host::uma()`. Gate
-`heapfeed::direct_wanted` and `bufobj::direct_wanted` on
-`host.uma() && host.card_mapped_supported()`.
+UMA bit is stored on `Host` (`host.rs`, next to `shadow_od`) from the
+`D3D12_FEATURE_ARCHITECTURE1.UMA` query; `host::direct_switch` parses the
+environment and `host::uma_direct_allowed` answers the default. `host_for` logs
+the resolved state once as `host device: unified memory copy policy`.
 
 Verification before enabling by default:
 
@@ -232,6 +231,13 @@ Port shape:
   purge timer.
 
 Risk: low. It changes no allocation semantics, no shader, and no PSO key.
+
+Landed: `crates/larp-gpu/src/port_heap.rs` binds `mi_collect` beside a
+`collect(force)`, and `host::sweep` calls it when
+`cardmem::figures().is_some_and(|f| f.used > f.target())` or
+`cardmem::tight_budget()` holds, forcing only while over the target. The
+`larp-gpu` crate depends on `mimalloc` so the symbol is on the link line for
+every binary.
 
 ### T1.5 Release of temporary shader-translation allocations
 
@@ -368,10 +374,10 @@ allocator and Vulkan path differ from this one.
 
 Ranked by expected value on this machine:
 
-1. Default the existing GPU upload direct paths on when the host is UMA and the
-   probe says GPU upload heaps exist (T1.1). This is the real, portable
+1. Landed: the existing GPU upload direct paths default on when the host is UMA
+   and the probe says GPU upload heaps exist (T1.1). This is the real, portable
    no-redundant-host-shadow change.
-2. Call mimalloc's forced collection from the existing sweep under pressure
+2. Landed: mimalloc's forced collection from the existing sweep under pressure
    (T1.4). Cheap, local, and directly targets the 16 GiB pool.
 3. Keep the current RDNA 2 classification, worker stack, DXIL shedding, compile
    cap and lasting waits as they are (T1.2, T1.3, T1.5). They already meet or

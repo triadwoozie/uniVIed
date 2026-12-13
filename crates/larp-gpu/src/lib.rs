@@ -35,6 +35,8 @@ mod sparse;
 pub mod cardmem;
 mod hostmem;
 mod poolheap;
+/// The pressure-gated purge of mimalloc's arenas (`port_heap::collect`).
+mod port_heap;
 mod ownedslab;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.

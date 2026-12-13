@@ -255,6 +255,8 @@ These are process-level and apply to the run, not the title's own settings:
 | `LARP_SUBRENDER_WORKERS` | `most` if the build has room | Extra recording threads, 6 to 8; on a 8-core/16-thread APU the default is usually fine. |
 | `LARP_PIPELINE_WORKERS` | memory- and AMD-capped | Pipeline worker count; lower it if preparation exhausts memory. |
 | `LARP_AMD_GLASS_PREPASS` | unset (prepass on for `0x1681`) | `1` forces the car-glass prepass on; `0` off, for a compiler crash. |
+| `LARP_HEAP_DIRECT` | on (UMA host with GPU upload heaps) | Heap-feed announcements written in place instead of queued. `0` opts out. |
+| `LARP_OBJECT_DIRECT` | on (UMA host with GPU upload heaps) | Buffer-object copies written in place instead of queued. `0` opts out. |
 | `LARP_KILLS_GO_ON` | off (RDNA 2 default) | `0` disables the AMD-only shader forms; `all` forces them on. |
 | `LARP_COMPILER_GUARD` | on (AMD, Windows) | Off under Wine. `0` disables. |
 | `LARP_HITCH_MS` | unset | Set to `100` to log frames of 100 ms or longer while tuning. |
@@ -262,6 +264,25 @@ These are process-level and apply to the run, not the title's own settings:
 `LARP_HOST_RAM_FLOOR_MB` is particularly relevant on a unified-memory APU: without it the layer
 may copy to host memory that the OS needs, which trades card pressure for system pressure. Watch
 free RAM alongside `F9` when you enable it.
+
+The two direct paths are on by default only when the D3D12 device reports unified memory
+(`D3D12_FEATURE_ARCHITECTURE1::UMA`) and GPU upload heaps that the CPU can map. The startup log
+line `host device: unified memory copy policy` records the decision:
+
+```text
+uma=true gpu_upload_heaps=true heap_direct=true object_direct=true
+```
+
+A host without those heaps keeps the copy-queue path whatever the variables say. The direct paths
+hold the same bytes once instead of a title-side staging copy plus a card copy, which matters on a
+shared 16 GiB pool; they do not change how much the title itself asks for. If a run shows corrupted
+buffers on a driver update, set one or both variables to `0` to compare, and report the driver
+version.
+
+The host sweep also purges mimalloc's arenas (`port_heap::collect`) once per second while the
+card's use is over its target or its budget is tight. This is automatic; there is no knob. It
+returns freed host pages instead of leaving them in mimalloc's arenas, which reduces swap pressure
+during texture streaming.
 
 ## 7. Reading the F9 panel while tuning
 
