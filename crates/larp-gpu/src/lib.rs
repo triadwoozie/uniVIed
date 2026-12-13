@@ -83,6 +83,8 @@ pub mod descriptor;
 pub mod device;
 mod draw;
 mod drivercache;
+/// The title's 4K interface targets, half size on a small card at 1080p.
+mod ui_half;
 pub mod dxgi;
 pub mod fence;
 pub mod frame;
@@ -99,6 +101,7 @@ pub mod list;
 mod loopreport;
 pub mod object;
 pub mod overlay;
+mod output_mode;
 mod perf_flags;
 pub mod pipeline;
 mod primitive;

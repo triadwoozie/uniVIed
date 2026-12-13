@@ -377,6 +377,9 @@ pub(crate) struct State {
     /// Bound render target and depth resources, for their host states.
     targets: Vec<usize>,
     depth: usize,
+    /// The first bound target is a half-size interface copy
+    /// (`crate::ui_half`).
+    half_target: bool,
     /// The bound targets as one number, for the zones of the card's time
     /// (`crate::cardzones::mark`): another set, another zone.
     targets_key: u64,
@@ -2973,6 +2976,7 @@ impl State {
             index,
             targets,
             depth,
+            half_target,
             targets_key,
             depth_state,
             targets_noted,
@@ -3047,6 +3051,7 @@ impl State {
         *index = IndexView::default();
         targets.reuse();
         *depth = 0;
+        *half_target = false;
         *targets_key = 0;
         *depth_state = 0;
         *targets_noted = None;
@@ -3488,6 +3493,7 @@ impl State {
         CELLS_READ.with(|c| c.set((0, 0, 0)));
         self.targets_noted = None;
         self.targets.clear();
+        self.half_target = false;
         let mut rtvs = std::mem::take(&mut self.scratch.rtvs);
         rtvs.clear();
         let collect_rr = crate::rr::gbuffer::active(self.target_handles.len(), self.depth_view.is_some());
@@ -3512,6 +3518,9 @@ impl State {
                 continue;
             };
             let desc = record.desc();
+            if self.targets.is_empty() {
+                self.half_target = crate::ui_half::is_halved(texture);
+            }
             if collect_rr {
                 let fmt = desc.as_ref().map_or(0, |d| d.Format.0 as u32);
                 gb_slots.push((record.resource as usize, fmt));
@@ -3526,6 +3535,9 @@ impl State {
         let mut gb_depth_fmt = 0u32;
         let dsv = self.depth_view.and_then(|record| {
             let texture = crate::resource::host_resource(record.resource)?;
+            if self.targets.is_empty() {
+                self.half_target = crate::ui_half::is_halved(texture);
+            }
             self.depth = record.resource as usize;
             let dd = record.depth_desc();
             gb_depth_fmt = dd.as_ref().map_or(0, |d| d.Format.0 as u32);
@@ -7676,6 +7688,24 @@ impl State {
         out
     }
 
+    /// A draw into a half-size interface copy with the title's 4K
+    /// viewport: its viewports and scissors set halved, for the draw
+    /// (`crate::ui_half`). Whether they were (the caller puts them back).
+    fn half_ui(&mut self, list: &HostList) -> bool {
+        if !self.half_target || !crate::ui_half::exceeds(&self.viewports) {
+            return false;
+        }
+        let halved: Vec<RECT> = self.scissors.iter().map(crate::ui_half::scissor).collect();
+        scissors(list, &halved);
+        let mut vps = [D3D12_VIEWPORT::default(); 16];
+        let n = self.viewports.len().min(16);
+        for (to, v) in vps.iter_mut().zip(&self.viewports) {
+            *to = crate::ui_half::viewport(v);
+        }
+        viewports(list, &vps[..n]);
+        true
+    }
+
     pub(crate) fn draw(
         &mut self,
         list: &HostList,
@@ -7724,11 +7754,16 @@ impl State {
             let recorded =
                 self.record_before(list, false, || format!("draw {count}x{instances} from {from} instance {first_instance}"));
             list.note_gpu_work();
+            let half = self.half_ui(list);
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
                     .DrawInstanced(count, instances, from, first_instance)
             };
+            if half {
+                scissors(list, &self.scissors);
+                viewports(list, &self.viewports);
+            }
             #[cfg(feature = "diagnostics")]
             crate::passrec::after(list, recorded);
             #[cfg(feature = "diagnostics")]
@@ -7895,6 +7930,7 @@ impl State {
                 format!("indexed {indices}x{instances} from {first} base {base} instance {first_instance}")
             });
             list.note_gpu_work();
+            let half = self.half_ui(list);
             // SAFETY: an open list with everything set.
             unsafe {
                 if expand_rects {
@@ -7909,6 +7945,10 @@ impl State {
                         .DrawIndexedInstanced(indices, instances, first, base, first_instance)
                 }
             };
+            if half {
+                scissors(list, &self.scissors);
+                viewports(list, &self.viewports);
+            }
             #[cfg(feature = "diagnostics")]
             crate::passrec::after(list, recorded);
             #[cfg(feature = "diagnostics")]
