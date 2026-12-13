@@ -38,10 +38,11 @@ unified-memory copy policy:
 - On a host whose memory is UMA (`D3D12_FEATURE_ARCHITECTURE1::UMA`) and whose D3D12 reports GPU
   upload heaps the CPU can map, the two direct copy paths now default on: `LARP_HEAP_DIRECT`
   (heap-feed announcements written in place) and `LARP_OBJECT_DIRECT` (buffer-object copies
-  written in place). A host without those heaps still uses the copy queue. Set either variable to
-  `0` to turn it off. The resolved state is logged once at startup as
-  `host device: unified memory copy policy` with `uma`, `gpu_upload_heaps`, `heap_direct` and
-  `object_direct`.
+  written in place). Under Wine the UMA bit is replaced by the GPU upload heap probe, because
+  `vkd3d-proton` reports UMA false on RADV APUs (RADV exposes a separate GTT heap). A host
+  without GPU upload heaps still uses the copy queue. Set either variable to `0` to turn it off.
+  The resolved state is logged once at startup as `host device: unified memory copy policy` with
+  `uma`, `gpu_upload_heaps`, `heap_direct` and `object_direct`.
 - The host sweep, once a second, now calls `port_heap::collect` to hand mimalloc's freed arena
   pages back to the system, but only while the card's use is over its target or its budget is
   tight. Idle hosts do not pay for it.

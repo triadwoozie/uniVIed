@@ -158,6 +158,13 @@ UMA bit is stored on `Host` (`host.rs`, next to `shadow_od`) from the
 environment and `host::uma_direct_allowed` answers the default. `host_for` logs
 the resolved state once as `host device: unified memory copy policy`.
 
+On Wine the UMA bit is unreliable: `vkd3d-proton` derives it from Vulkan's
+heap layout and reports false on RADV APUs, where device-local memory and GTT
+are separate heaps. There `create` replaces it with
+`D3D12_OPTIONS16::GPUUploadHeapSupported`, a memory type that is both
+device-local and host-visible, which is the property the direct paths use.
+Native Windows keeps the `ARCHITECTURE1::UMA` answer.
+
 Verification before enabling by default:
 
 - Confirm `card_mapped_supported()` is true under the Proton build in use. If

@@ -266,8 +266,11 @@ may copy to host memory that the OS needs, which trades card pressure for system
 free RAM alongside `F9` when you enable it.
 
 The two direct paths are on by default only when the D3D12 device reports unified memory
-(`D3D12_FEATURE_ARCHITECTURE1::UMA`) and GPU upload heaps that the CPU can map. The startup log
-line `host device: unified memory copy policy` records the decision:
+(`D3D12_FEATURE_ARCHITECTURE1::UMA`) and GPU upload heaps that the CPU can map. Under Wine the
+UMA bit is replaced by the GPU upload heap probe, because `vkd3d-proton` reports UMA false on
+RADV APUs: RADV exposes the device-local heap and a separate GTT heap, and `vkd3d-proton` reads
+that layout as discrete. The startup log line `host device: unified memory copy policy` records
+the decision:
 
 ```text
 uma=true gpu_upload_heaps=true heap_direct=true object_direct=true

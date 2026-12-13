@@ -271,9 +271,11 @@ pub(crate) struct Host {
     adapter: Option<IDXGIAdapter3>,
     /// Use the unoptimized tiled-shadow shader on affected Blackwell drivers.
     shadow_od: bool,
-    /// The adapter's memory is the system's (`D3D12_FEATURE_ARCHITECTURE1::UMA`):
-    /// a CPU-mapped GPU upload heap is the same physical memory as host RAM,
-    /// so the direct copy paths may be the default ([`uma_direct_allowed`]).
+    /// The adapter's memory is the system's: `D3D12_FEATURE_ARCHITECTURE1::UMA`,
+    /// or on Wine an adapter whose D3D12 offers CPU-mapped GPU upload heaps
+    /// (vkd3d-proton reports UMA false on RADV APUs because RADV exposes a
+    /// separate GTT heap). The direct copy paths default on here
+    /// ([`uma_direct_allowed`]).
     pub(crate) uma: bool,
 }
 
@@ -1938,6 +1940,21 @@ fn hardware_adapter(desc: &DXGI_ADAPTER_DESC1) -> bool {
         && (desc.VendorId, desc.DeviceId) != (0x1414, 0x8c)
 }
 
+/// `D3D12_FEATURE_D3D12_OPTIONS16::GPUUploadHeapSupported`: the device has
+/// memory the CPU maps that the GPU reads as its own (`D3D12_HEAP_TYPE_GPU_UPLOAD`).
+fn upload_heaps_supported(device: &ID3D12Device) -> bool {
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+    // SAFETY: a plain query into a struct of its size.
+    let asked = unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS16,
+            (&raw mut options).cast(),
+            size_of_val(&options) as u32,
+        )
+    };
+    asked.is_ok() && options.GPUUploadHeapSupported.as_bool()
+}
+
 type SelectedDevice = (ID3D12Device, IDXGIAdapter1, DXGI_ADAPTER_DESC1, bool);
 
 /// Use the launcher's high-performance ordering. Older DXGI and some
@@ -2042,9 +2059,23 @@ fn checked_device(
         }
         enhanced_barriers(&device)?;
         let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
-        let integrated = device
+        let integrated = match device
             .CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut arch).cast(), size_of_val(&arch) as u32)
-            .is_ok() && arch.UMA.as_bool();
+        {
+            Ok(()) => {
+                tracing::info!(
+                    uma = arch.UMA.as_bool(),
+                    cache_coherent_uma = arch.CacheCoherentUMA.as_bool(),
+                    isolated_mmu = arch.IsolatedMMU.as_bool(),
+                    "host device: memory architecture"
+                );
+                arch.UMA.as_bool()
+            }
+            Err(error) => {
+                tracing::warn!(%error, "host device: D3D12_FEATURE_ARCHITECTURE1 unavailable; the adapter is treated as discrete");
+                false
+            }
+        };
         Ok((device, integrated))
     }
 }
@@ -2192,6 +2223,12 @@ fn create(usage: HostUse) -> windows::core::Result<Host> {
             }
         }
         let (device, selected, desc, uma) = select_device(usage)?;
+        // vkd3d-proton derives the UMA bit from Vulkan's heap layout, and
+        // RADV gives an integrated APU a separate GTT heap, so it reports
+        // false there. Under Wine the GPU upload heap probe is the property
+        // that matters: a memory type that is both device-local and
+        // host-visible. Windows D3D12 reports UMA directly.
+        let uma = uma || (on_wine() && upload_heaps_supported(&device));
         let adapter = selected.cast::<IDXGIAdapter3>().ok();
         let nvidia = desc.VendorId == 0x10de;
         let amd = desc.VendorId == 0x1002;
@@ -2215,6 +2252,7 @@ fn create(usage: HostUse) -> windows::core::Result<Host> {
             vendor = format_args!("{:#06x}", desc.VendorId),
             device = format_args!("{:#06x}", desc.DeviceId),
             vram_mib = desc.DedicatedVideoMemory >> 20,
+            shared_mib = desc.SharedSystemMemory >> 20,
             rdna2,
             "host device: selected hardware adapter"
         );
@@ -16316,18 +16354,7 @@ impl Host {
 
     pub(crate) fn card_mapped_supported(&self) -> bool {
         static SUPPORTED: OnceLock<bool> = OnceLock::new();
-        *SUPPORTED.get_or_init(|| {
-            let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
-            // SAFETY: a plain query into a struct of its size.
-            let asked = unsafe {
-                self.device.CheckFeatureSupport(
-                    D3D12_FEATURE_D3D12_OPTIONS16,
-                    (&raw mut options).cast(),
-                    size_of_val(&options) as u32,
-                )
-            };
-            asked.is_ok() && options.GPUUploadHeapSupported.as_bool()
-        })
+        *SUPPORTED.get_or_init(|| upload_heaps_supported(&self.device))
     }
 
     /// [`Host::card_mapped_buffer`], with `uav` one shaders may also write
