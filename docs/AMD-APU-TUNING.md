@@ -16,42 +16,55 @@ APUs:
 flags in `crates/larp-shader/src/emit/lower.rs`:
 
 - `host_is_amd`: `VendorId == 0x1002`.
-- `host_is_rdna2`: AMD and the device ID falls in the discrete RX 6000 ranges: Navi 21
+- `host_is_rdna2`: AMD and the device ID falls in the discrete RX 6000 ranges (Navi 21
   `0x73A0..=0x73BF`, Navi 22 `0x73C0..=0x73DF`, Navi 23 `0x73E0..=0x73FF`, Navi 24
-  `0x7420..=0x743F`.
+  `0x7420..=0x743F`) or is Rembrandt's `0x1681`, which this fork adds.
 - `host_is_nvidia`: `VendorId == 0x10de`.
 
 These flags are set before any worker, heap probe, or translation cache key is made, because they
 feed the cache key. The console's synthetic DXGI adapter is not consulted; only the host adapter
 is.
 
-**APU caveat.** The Radeon 680M (`gfx1035`, Rembrandt) and other RDNA 2 APU graphics are
-deliberately excluded from `host_is_rdna2`, which names discrete RX 6000 cards only. On an APU:
+**APU classification (fork change).** Upstream excludes all RDNA 2 APU graphics from
+`host_is_rdna2`, which names discrete RX 6000 cards only. This fork lists Rembrandt's `0x1681`
+(Radeon 680M/660M, `gfx1035`) in `rdna2_device()`
+(`crates/larp-shader/src/emit/mod.rs`) so the 680M is classified as RDNA 2 natively. On that
+device:
 
 - `host_is_amd` is true, so AMD-only code paths are active.
-- `host_is_rdna2` is false, because the device ID is not in the discrete ranges.
+- `host_is_rdna2` is true, so the RDNA 2 lowering and defaults apply.
 
-Two behaviours follow from that combination.
+Other APU graphics (Van Gogh `0x163F`, Raphael `0x164E`, Mendocino `0x1506`) stay unclassified
+and keep upstream behaviour.
+
+The classification is read when the host device is created, before any shader compiles, and it
+reaches the caches: the translation cache and the warm manifest key the effective
+`LARP_KILLS_GO_ON` policy, which differs between an AMD card that is RDNA 2 and one that is not.
+The first run after the patch therefore discards the old translation-level identities and
+rebuilds them once.
+
+Two behaviours follow from the vendor and family flags.
 
 **Car-glass prepass.** The breakable-glass prepass can crash the AMD compiler
 (`amdxc64.dll`) on some devices, and omitting it can leave black or flickering car glass on RX
 6000 and 7000. The gate is in `crates/larp-gpu/src/pipeline/make.rs`:
 
-- `glass_safe_device()` lists the discrete RX 6000 and 7000 device IDs.
+- `glass_safe_device()` lists the discrete RX 6000 and 7000 device IDs, plus `0x1681` (this
+  fork's addition).
 - `left_out_on_amd()` skips the prepass only when the host is AMD, the device is not in that list,
   and `LARP_AMD_GLASS_PREPASS` does not override the decision.
-- On an APU the device is not in the list, so the prepass is **skipped** by default.
-- `LARP_AMD_GLASS_PREPASS=1` forces it on; `0` forces it off.
+- On the 680M the device is in the list, so the prepass is **compiled** by default, without
+  `LARP_AMD_GLASS_PREPASS=1`.
+- `LARP_AMD_GLASS_PREPASS=0` forces it off if the compiler crashes; `1` forces it on elsewhere.
 
-The shader is identified by hash `cad3ecfdcdcf2a7d`. If glass renders black or flickers on the
-680M, try `LARP_AMD_GLASS_PREPASS=1`; if that crashes the compiler, leave it unset.
+The shader is identified by hash `cad3ecfdcdcf2a7d`.
 
 **`LARP_KILLS_GO_ON`.** This switch enables a set of AMD-only pixel-shader forms where a lane
 continues past a lane-kill. Its default depends on the same classification:
-`kills_go_on_default_for(is_amd, rdna2)` returns `is_amd && !rdna2`. On an APU that is
-**on by default**, because the APU is AMD but not a classified RX 6000 card. If you see artifacts
-from these forms, set `LARP_KILLS_GO_ON=0`; to force them on any AMD device, set `all`. On
-non-AMD hosts the switch is inert.
+`kills_go_on_default_for(is_amd, rdna2)` returns `is_amd && !rdna2`. On the 680M, now classified
+as RDNA 2, that is **off by default**, as on the RX 6000 cards. If these forms turn out to be
+needed, set `LARP_KILLS_GO_ON=all`; to disable them on another AMD device, set `0`. On non-AMD
+hosts the switch is inert.
 
 **Shader compiler fault guard.** On native Windows, the guard
 (`crates/larp-gpu/src/pipeline/compiler_guard.rs`) wraps pipeline creation in a structured
@@ -241,8 +254,8 @@ These are process-level and apply to the run, not the title's own settings:
 | `LARP_DSTORAGE_CACHE_GB` | see `store.rs` | Caps the DirectStorage decoded-result store. Lower it on a small disk or a shared cache. |
 | `LARP_SUBRENDER_WORKERS` | `most` if the build has room | Extra recording threads, 6 to 8; on a 8-core/16-thread APU the default is usually fine. |
 | `LARP_PIPELINE_WORKERS` | memory- and AMD-capped | Pipeline worker count; lower it if preparation exhausts memory. |
-| `LARP_AMD_GLASS_PREPASS` | unset (skipped on APU) | `1` forces the car-glass prepass on; `0` off. |
-| `LARP_KILLS_GO_ON` | on for APU | `0` disables the AMD-only shader forms; `all` forces them on. |
+| `LARP_AMD_GLASS_PREPASS` | unset (prepass on for `0x1681`) | `1` forces the car-glass prepass on; `0` off, for a compiler crash. |
+| `LARP_KILLS_GO_ON` | off (RDNA 2 default) | `0` disables the AMD-only shader forms; `all` forces them on. |
 | `LARP_COMPILER_GUARD` | on (AMD, Windows) | Off under Wine. `0` disables. |
 | `LARP_HITCH_MS` | unset | Set to `100` to log frames of 100 ms or longer while tuning. |
 

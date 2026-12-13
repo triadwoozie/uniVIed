@@ -47,11 +47,13 @@ Read the architecture reference in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   `vkd3d-proton` over a current Vulkan driver.
 - On **AMD Radeon RDNA 2 and newer**: supported experimentally. Radeon RX 6000 and 7000 desktop
   cards get the car-glass shader enabled by default; RX 9000 and unrecognized Radeon devices keep
-  it off. RDNA 2 APUs such as the Radeon 680M (`gfx1035`) do not match the discrete PCI
-  device-ID ranges the layer uses to classify RDNA 2, so the car-glass prepass is skipped for them
-  unless `LARP_AMD_GLASS_PREPASS=1` is set. Because those APUs are also not classified as RDNA 2
-  discrete cards, the `LARP_KILLS_GO_ON` AMD shader forms default to on; set `LARP_KILLS_GO_ON=0`
-  to turn them off. Details are in [docs/AMD-APU-TUNING.md](docs/AMD-APU-TUNING.md).
+  it off. Upstream excludes the RDNA 2 APUs from that classification by PCI device ID; **this fork
+  adds Rembrandt's `0x1681` (Radeon 680M/660M, `gfx1035`) to `rdna2_device`**, so the 680M is
+  classified as RDNA 2 natively. On that device the RDNA 2 shader lowering applies, the car-glass
+  prepass runs without `LARP_AMD_GLASS_PREPASS=1`, and the `LARP_KILLS_GO_ON` AMD shader forms are
+  off by default as on the RX 6000 cards. Other APU graphics (Van Gogh, Raphael, Mendocino) remain
+  unclassified and keep upstream behaviour. Details are in
+  [docs/AMD-APU-TUNING.md](docs/AMD-APU-TUNING.md).
 - On Linux: Mesa RADV (the default Mesa Vulkan driver for AMD), a recent `vkd3d-proton`, and one of
   `umu-run` with a Proton build, or a prepared Wine prefix. An NVIDIA card works as well; RDNA 2
   is what this fork tests and documents.
@@ -256,7 +258,7 @@ Environment variables read by the runtime (selected, verified in the tree):
 | `LARP_PIPELINE_WORKERS` | Pipeline worker count (1 to 24; low memory reduces it). |
 | `LARP_AMD_GLASS_PREPASS` | `1` forces the car-glass prepass on, `0` forces it off, unset follows the device table. |
 | `LARP_COMPILER_GUARD` | `0`/`off`/`false` disables the AMD shader-compiler fault guard. Default on for AMD, off under Wine. |
-| `LARP_KILLS_GO_ON` | `all`, `0`, or a list of shader hashes; enables AMD-only shader forms. On by default for AMD cards that are not classified as RDNA 2 discrete GPUs, which includes APUs. Inert on non-AMD hosts. |
+| `LARP_KILLS_GO_ON` | `all`, `0`, or a list of shader hashes; enables AMD-only shader forms. On by default for AMD cards that are not classified as RDNA 2, which in this fork includes every APU except Rembrandt `0x1681`. Inert on non-AMD hosts. |
 | `LARP_RT` | `off` traces rays against an empty TLAS; unset or `hardware` uses the host's ray tracing. |
 | `LARP_SHADER_REPLACE` | Folder of compiled replacement shaders. |
 | `LARP_D3D12_DRED` | `hw` enables hardware breadcrumbs for GPU crash reports. |

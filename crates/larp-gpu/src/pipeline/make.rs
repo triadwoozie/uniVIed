@@ -2096,6 +2096,7 @@ fn glass_safe_device(device: u32) -> bool {
         | 0x744C // Navi 31
         | 0x747E // Navi 32
         | 0x73F0 | 0x7480 | 0x7483 | 0x7499 | 0x749F // Navi 33
+        | 0x1681 // Rembrandt APU (Radeon 680M/660M, gfx1035), this fork's addition
     )
 }
 
@@ -2625,10 +2626,10 @@ mod tests {
 
     #[test]
     fn glass_prepass_defaults_to_known_radeon_rx_devices() {
-        for id in [0x73BF, 0x73DF, 0x73EF, 0x743F, 0x744C, 0x747E, 0x7480, 0x73F0] {
+        for id in [0x73BF, 0x73DF, 0x73EF, 0x743F, 0x744C, 0x747E, 0x7480, 0x73F0, 0x1681] {
             assert!(glass_safe_device(id), "{id:#06x}");
         }
-        // Unset, APU, RDNA 1, USB, Instinct, unknown, RX 9070 and RX 9060.
+        // Unset, Raphael APU, RDNA 1, USB, Instinct, unknown, RX 9070 and RX 9060.
         for id in [0, 0x164E, 0x731F, 0x73A4, 0x7408, 0x74A1, 0x74FF, 0x7550, 0x7590] {
             assert!(!glass_safe_device(id), "{id:#06x}");
         }
