@@ -86,5 +86,16 @@ attribution and license headers. `origin` is the fork; `upstream` is
 - When `PROTON_VERB=runinprefix` is used to keep stdout visible, set
   `WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=n"` yourself; that verb skips
   Proton's `setup_prefix()`, which normally installs vkd3d-proton and DXVK.
+- Never send gameplay input (no `LARP_AUTO_A=1`, no `--auto-a`, no synthetic
+  button presses) while the game is compiling pipelines. Rendering and
+  compiling then compete for the CPU and compile times balloon. Disable inputs
+  during compilation runs, and only drive the pad once compilation is done.
+- Never change the machine's power profile or AC/battery state. The user
+  manages the profile themselves (battery saver with the lid closed; back to
+  performance when gaming). Leave it alone.
+- The game data drive is USB and is NOT mounted at boot. Before launching,
+  check that `/run/media/triadwoozie/GTAVI` exists; if not,
+  `udisksctl mount -b /dev/sda1`. Unmounted, six `.rpf` symlinks dangle and
+  the title asserts at `+0x1ce6e13` (0x80000003).
 - Diagnose with logs under `/home/triadwoozie/Documents/GTAVI/cache/vodka/`.
   Report the exact failing lines; do not retry a failing launch in a loop.

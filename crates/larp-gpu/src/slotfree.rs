@@ -53,9 +53,14 @@
 //! What the push calls is the title's function as it was, which is a
 //! compare-and-exchange loop on the pool's globals and may run on any
 //! thread.
+//!
+//! `LARP_SLOTFREE=0` (or `off`) turns the hold off without removing the
+//! detour: [`defer`] clears the record and pushes the slot back at once, the
+//! way the function did before the hold existed, and nothing is queued or
+//! registered in [`WAITING`]. Unset, or any other value, keeps the hold on.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 
 /// Frames the submit thread must have begun since a free before its stamp
@@ -162,10 +167,17 @@ static WAITING: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
 /// Fast-path count of entries in [`WAITING`] to avoid locking when empty.
 static WAITING_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+/// Whether the hold is on (`LARP_SLOTFREE`, on unless `0` or `off`), read
+/// once: `RUNTIME_ONLY`, so it never enters the warm manifest's identity.
+fn enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| crate::enabled_by_default("LARP_SLOTFREE"))
+}
+
 /// Whether the `desc_view_pool_free` detour is installed and holding freed
 /// view slots back until in-flight GPU work finishes.
 pub(crate) fn active() -> bool {
-    PUSH.load(Relaxed) != 0
+    enabled() && PUSH.load(Relaxed) != 0
 }
 
 /// Whether the slot at `slot` (its record's address) waits here for its push
@@ -187,6 +199,28 @@ pub fn placed(push: usize) {
 /// slot goes back to the title's pool when no list in flight can name it
 /// (module comment). The slots that can go back now do.
 pub fn defer(slot: u64) {
+    if !enabled() {
+        // The hold off: clear the record and give the slot back at once, as
+        // the function did before the hold existed. No queue, no WAITING.
+        let push = PUSH.load(Relaxed);
+        {
+            let _writing = crate::descriptor::writing(slot);
+            // SAFETY: the slot's record, which the title gave up with this
+            // call and which no thread writes until the pool hands the slot
+            // out again; the push writes this word.
+            unsafe { (slot as *mut u32).write_unaligned(0) };
+        }
+        FRAME[DEFERRED].fetch_add(1, Relaxed);
+        if push != 0 {
+            FRAME[PUSHED].fetch_add(1, Relaxed);
+            // SAFETY: `desc_view_pool_free(slot)` as it was (`finish_send`).
+            let push: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(push) };
+            crate::texevents::slot_returning(slot);
+            crate::descriptor::view_slot_returning(slot);
+            push(slot);
+        }
+        return;
+    }
     // Register in WAITING before clearing the record's tag word so a concurrent
     // HostHeap::make_from that sees tag == 0 always observes waits(slot) == true
     // and preserves the live host descriptor until in-flight GPU work finishes.
