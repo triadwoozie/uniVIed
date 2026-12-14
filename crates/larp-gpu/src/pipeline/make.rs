@@ -1517,6 +1517,18 @@ fn end_startup() {
 
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
 
+/// With pipelines waiting and none made for this long, the title is held for
+/// them no more ([`wait_until_all_made`], [`progress`]). Ported from
+/// iceboerg00/larp-amd `3b762b7` (issues 1142 and 1140): both waits had no
+/// limit, so anything that keeps a pipeline from being made kept the title at
+/// its menu for good, the count a few short of its end, with nothing in the
+/// log. The line says what the workers and the queue were at.
+const HOLD_STUCK: Duration = Duration::from_secs(180);
+
+/// None was made for [`HOLD_STUCK`] with some waiting, and none has been
+/// since.
+static STUCK: AtomicBool = AtomicBool::new(false);
+
 /// Whether the title stands in [`wait_until_all_made`] (its watchdog is
 /// fed meanwhile, [`feeder`]).
 static AT_PHASES: AtomicBool = AtomicBool::new(false);
@@ -1539,11 +1551,20 @@ pub fn wait_until_all_made() {
     feeder();
     set_worker_phase(&AT_PHASES, true);
     sync_driver_compiler_priority(true);
-    while WAITING.load(Ordering::Relaxed) > 0 {
+    while WAITING.load(Ordering::Relaxed) > 0 && !STUCK.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(50));
     }
     set_worker_phase(&AT_PHASES, false);
     sync_driver_compiler_priority(false);
+    let still_waiting = WAITING.load(Ordering::Relaxed);
+    if still_waiting > 0 {
+        tracing::warn!(
+            still_waiting,
+            ms = began.elapsed().as_millis() as u64,
+            "pipelines: the title's render phases are built with pipelines still waiting that are not being made \
+             (said by the progress thread); the title goes on without them"
+        );
+    }
     super::shed_dxil();
     tracing::info!(
         queued_at_its_start = waiting,
@@ -1590,10 +1611,51 @@ fn progress() {
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
         let mut shown: Option<(u64, u64)> = None;
+        // All that was finished when one was last made, and when that was
+        // ([`HOLD_STUCK`]).
+        let mut still = (FINISHED.load(Ordering::Relaxed), Instant::now());
         loop {
             std::thread::sleep(Duration::from_millis(250));
+            let finished = FINISHED.load(Ordering::Relaxed);
             let waiting = WAITING.load(Ordering::Relaxed);
-            let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
+            if finished != still.0 || waiting == 0 {
+                still = (finished, Instant::now());
+                STUCK.store(false, Ordering::Relaxed);
+            } else if !STUCK.load(Ordering::Relaxed) && still.1.elapsed() >= HOLD_STUCK {
+                let (lanes, compiling) = {
+                    let q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                    (
+                        [
+                            q.requested.len(),
+                            q.queued.len(),
+                            q.compute_queued.len(),
+                            q.preload_drawn.len(),
+                            q.preload_shadows.len(),
+                            q.preload_other.len(),
+                        ],
+                        q.compiling.len(),
+                    )
+                };
+                tracing::warn!(
+                    waiting,
+                    s = HOLD_STUCK.as_secs(),
+                    workers = WORKERS.load(Ordering::Relaxed),
+                    queued_requested_rest_compute_drawn_shadows_other = ?lanes,
+                    first_compiles_in_flight = compiling,
+                    "pipelines: none was made for this long with these still waiting; the title is held for them no \
+                     more (a draw with one of them is left out until it is made)"
+                );
+                STUCK.store(true, Ordering::Relaxed);
+                end_startup();
+                sync_driver_compiler_priority(false);
+                if shown.take().is_some() {
+                    crate::overlay::hide_top();
+                }
+            }
+            if STUCK.load(Ordering::Relaxed) {
+                continue;
+            }
+            let made = finished.saturating_sub(batch_from);
             let of = made + waiting;
             let hold = HOLD.load(Ordering::Relaxed);
             if waiting == 0 {
