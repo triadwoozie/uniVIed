@@ -798,8 +798,9 @@ fn sweep() {
     // pages back now rather than at the deferred purge (victory's
     // `port_heap::collect`, f4dbda3a). Forced only while over the target.
     let over = crate::cardmem::figures().is_some_and(|f| f.used > f.target());
-    if over || crate::cardmem::tight_budget() {
-        crate::port_heap::collect(over);
+    let low_os = crate::pipeline::low_os_memory();
+    if over || low_os || crate::cardmem::tight_budget() {
+        crate::port_heap::collect(over || low_os);
     }
 }
 

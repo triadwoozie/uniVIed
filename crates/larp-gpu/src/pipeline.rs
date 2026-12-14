@@ -1274,6 +1274,7 @@ pub fn drawn_shaders_to_prepare() -> std::collections::HashSet<String> {
     needed
 }
 
+pub(crate) use make::low_os_memory;
 pub(crate) use make::set_glass_safe_device;
 
 /// Whether to omit the glass prepass for this program hash (16 hex digits)

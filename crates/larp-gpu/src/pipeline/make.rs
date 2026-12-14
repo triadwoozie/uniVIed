@@ -1829,9 +1829,9 @@ impl Queue {
     // Called under QUEUE immediately before claiming work, including
     // after a wakeup. No sleeping or driver work while holding this lock.
     fn pause_for_memory(&mut self, worker: usize, sample: impl FnOnce() -> Option<(u64, u64)>) -> bool {
-        if worker == 0 || (self.requested.is_empty() && self.compute_queued.is_empty()
+        if self.requested.is_empty() && self.compute_queued.is_empty()
             && self.preload_drawn.is_empty() && self.preload_shadows.is_empty()
-            && self.preload_other.is_empty() && self.queued.is_empty())
+            && self.preload_other.is_empty() && self.queued.is_empty()
         {
             return false;
         }
@@ -1853,7 +1853,15 @@ impl Queue {
                 }
             }
         }
-        worker >= next.slots(usize::MAX)
+        // Hard MemAvailable < 2048 MB gate for all background pipeline workers
+        // (while_held and in-world) so Mesa RADV's shader compiler never
+        // stacks a RAM spike on top of exterior world streaming.
+        if self.requested.is_empty()
+            && available.is_some_and(|(commit, phys)| commit.min(phys) < COMMIT_LOW_BYTES)
+        {
+            return true;
+        }
+        worker > 0 && worker >= next.slots(usize::MAX)
     }
 
     /// Queues a pipeline, or puts a queued one among those asked for.
@@ -2077,7 +2085,7 @@ fn next(worker: usize, steady: usize) -> Option<Arc<Pending>> {
             return None;
         }
         let bulk = bulk_building();
-        if bulk && queue.pause_for_memory(worker, avail_memory_headroom) {
+        if queue.pause_for_memory(worker, avail_memory_headroom) {
             queue.done(worker);
             // Hand the wake to another eligible worker before parking. Worker
             // zero always drains, even if this was the only job enqueued.
@@ -2276,6 +2284,10 @@ fn worker_count() -> (usize, usize) {
 /// Managed pagefile while virtual commit still looks healthy (#239).
 pub(super) fn avail_memory_headroom() -> Option<(u64, u64)> {
     memory_status().map(|m| (m.ull_avail_page_file, m.ull_avail_phys))
+}
+
+pub(crate) fn low_os_memory() -> bool {
+    avail_memory_headroom().is_some_and(|(commit, phys)| commit.min(phys) < COMMIT_LOW_BYTES)
 }
 
 const CRITICAL_BYTES: u64 = 1 << 30;
@@ -2984,8 +2996,9 @@ mod tests {
             assert_eq!(queue.push(&p, QUEUED), Some(true));
             assert!(queue.pause_for_memory(1, || Some((commit, phys))));
             assert_eq!(p.queue_state.load(Ordering::Relaxed), QUEUED);
+            assert!(queue.pause_for_memory(0, || Some((commit, phys))));
             assert!(queue.pause_for_memory(2, || Some((8 * GIB, COMMIT_LOW_BYTES))));
-            assert!(!queue.pause_for_memory(0, || panic!("last worker cannot pause")));
+            assert!(!queue.pause_for_memory(0, || Some((8 * GIB, COMMIT_LOW_BYTES))));
             assert!(Arc::ptr_eq(&queue.pop(0).unwrap(), &p));
         }
     }
