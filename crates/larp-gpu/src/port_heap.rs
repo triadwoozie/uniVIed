@@ -11,6 +11,11 @@
 //! over its target or its budget is tight, so a machine with headroom never
 //! pays for it.
 
+// Pull the mimalloc crate (and its native library) onto every link line,
+// including test binaries that do not install it as a global allocator.
+#[cfg(windows)]
+use mimalloc as _;
+
 /// Collects mimalloc's arenas now. `force` also purges the pages the
 /// deferred purge would keep back.
 pub(crate) fn collect(force: bool) {
