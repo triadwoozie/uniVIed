@@ -13,7 +13,8 @@
 //! outstanding submissions finish, reuse starts with a GPU clear before any reads or uploads.
 //! Shared buffers and the opt-out path only place into fresh ranges.
 //! Larger copies and failed placements fall back to committed buffers.
-//! Growth stays within twice the live bytes plus [`SLACK`] ([`may_grow`]).
+//! Growth stays within twice the live bytes plus [`SLACK`] ([`may_grow`]),
+//! or [`TIGHT_SLACK`] on a small-VRAM card (`cardmem::tight_budget`).
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -34,6 +35,10 @@ const LARGEST: u64 = 1 << 20;
 const ALIGN: u64 = 1 << 16;
 /// What the heaps kept may hold past twice the copies alive.
 const SLACK: u64 = 64 << 20;
+/// Tighter slack for small-VRAM cards (`cardmem::tight_budget`, from
+/// vodka-rdna v1.4.1), avoiding pinning extra slab heaps when local VRAM
+/// is tight.
+const TIGHT_SLACK: u64 = 16 << 20;
 
 /// The bytes of copies placed and alive, and of the heaps that hold them
 /// (with the one placed in now).
@@ -96,11 +101,16 @@ fn fit(next: u64, size: u64, capacity: u64) -> Option<(u64, u64)> {
 /// Whether one more heap may be made for a copy of `size` bytes, with
 /// `live` bytes of copies alive and `kept` bytes of heaps kept.
 fn may_grow(live: u64, kept: u64, size: u64, capacity: u64) -> bool {
+    let slack = if crate::cardmem::tight_budget() { TIGHT_SLACK } else { SLACK };
+    may_grow_with_slack(live, kept, size, capacity, slack)
+}
+
+fn may_grow_with_slack(live: u64, kept: u64, size: u64, capacity: u64, slack: u64) -> bool {
     kept.saturating_add(capacity)
         <= live
             .saturating_add(size)
             .saturating_mul(2)
-            .saturating_add(SLACK)
+            .saturating_add(slack)
 }
 
 const CLASSES: usize = (LARGEST / ALIGN) as usize;
@@ -530,6 +540,16 @@ fn budget_gate_enabled() -> bool {
     })
 }
 
+/// Growth is gated on the explicit switch or, on a small-VRAM card
+/// (`cardmem::tight_budget`), once the card's use has reached its target
+/// (from vodka-rdna v1.4.1). Existing slabs still serve and reuse; only a
+/// fresh heap is refused.
+fn growth_gate_enabled() -> bool {
+    budget_gate_enabled()
+        || (crate::cardmem::tight_budget()
+            && crate::cardmem::figures().is_some_and(|f| f.used >= f.target()))
+}
+
 fn trim_idle<H>(slabs: &Mutex<Slabs<H>>, idle: impl Fn(u64) -> bool) {
     let Ok(mut locked) = slabs.try_lock() else { return };
     let mut gone = Vec::new();
@@ -593,7 +613,7 @@ pub(crate) fn log_mode() {
 
 fn local_place(size: u64, kind: Kind) -> Option<(ID3D12Heap, u64, Placed)> {
     let kind = if bins_enabled() { kind } else { Kind::Legacy };
-    let gate = budget_gate_enabled();
+    let gate = growth_gate_enabled();
     place_owned(&SLABS, size, enabled(), kind, |cap| growth_allowed(gate, cap, crate::cardmem::may_grow), |cap| make(false, cap))
 }
 
@@ -616,7 +636,7 @@ fn reuse_buffer(size: u64, pool: PoolKind) -> Option<(ID3D12Resource, Placed)> {
     let tight = crate::cardmem::tight_budget();
     let slot = REUSE_SLABS.allocate(
         pool, size, reuse_capacity(tight), !matches!(ZERO_SOURCE.get(), Some(None)),
-        |cap| growth_allowed(budget_gate_enabled(), cap, crate::cardmem::may_grow),
+        |cap| growth_allowed(growth_gate_enabled(), cap, crate::cardmem::may_grow),
         |cap| make(false, cap),
     )?;
     let needs_zero = slot.needs_zero;
@@ -863,6 +883,18 @@ mod tests {
         assert_ne!(owned.heap_id, uploaded.heap_id);
         drop((owned, uploaded));
         assert_eq!(slabs.counts.kept.load(Relaxed), 8 * ALIGN);
+    }
+
+    #[test]
+    fn may_grow_slack_is_tighter_under_a_tight_budget() {
+        const { assert!(TIGHT_SLACK < SLACK) };
+        // No live copies, a 32 MiB heap: admitted with SLACK, refused with TIGHT_SLACK.
+        assert!(may_grow_with_slack(0, 0, ALIGN, 2 * HEAP, SLACK));
+        assert!(!may_grow_with_slack(0, 0, ALIGN, 2 * HEAP, TIGHT_SLACK));
+        // Live copies allow the same heap in either case.
+        let live = HEAP;
+        assert!(may_grow_with_slack(live, 0, ALIGN, 2 * HEAP, SLACK));
+        assert!(may_grow_with_slack(live, 0, ALIGN, 2 * HEAP, TIGHT_SLACK));
     }
 
     #[test]

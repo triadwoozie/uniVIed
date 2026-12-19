@@ -168,7 +168,6 @@ const NULLED_WAITING: usize = 4;
 const COUNTS: usize = 6;
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 static MOST: AtomicU64 = AtomicU64::new(0);
-static EARLY_SAID: AtomicU64 = AtomicU64::new(0);
 /// The hold is on (`LARP_SLOTFREE`, on unless `0` or `off`), read once:
 /// `RUNTIME_ONLY`, so it never enters the warm manifest's identity.
 fn enabled() -> bool {

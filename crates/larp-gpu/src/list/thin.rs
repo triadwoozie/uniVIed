@@ -949,12 +949,36 @@ fn duplicate_current_thread_handle() -> usize {
     0
 }
 
-#[cfg(windows)]
+/// The level a demand boost raises a translator to (`LARP_THIN_BOOST`, from
+/// vodka-rdna v1.4.1): `above` (default, +1) ties with the title's threads,
+/// which `LARP_TITLE_PRIORITY_MAX` caps at +1; `highest` (+2) puts the awaited
+/// translator ahead of them (VIctory Bogdy V2.4 runs AMD with `highest`).
+fn boost_level_for(asked: Option<&str>) -> i32 {
+    match asked.map(str::trim) {
+        Some(v) if v == "2" || v.eq_ignore_ascii_case("highest") => 2,
+        _ => 1,
+    }
+}
+
+fn boost_level() -> i32 {
+    static LEVEL: OnceLock<i32> = OnceLock::new();
+    *LEVEL.get_or_init(|| boost_level_for(std::env::var("LARP_THIN_BOOST").ok().as_deref()))
+}
+
+/// [`set_thread_priority_os`] for a demand boost: [`boost_level`] or normal.
+fn set_demand_priority_os(handle: usize, is_self: bool, boosted: bool) -> bool {
+    set_thread_level_os(handle, is_self, if boosted { boost_level() } else { 0 })
+}
+
+/// `ABOVE_NORMAL` (+1) or `NORMAL` (0).
 fn set_thread_priority_os(handle: usize, is_self: bool, above_normal: bool) -> bool {
+    set_thread_level_os(handle, is_self, i32::from(above_normal))
+}
+
+#[cfg(windows)]
+fn set_thread_level_os(handle: usize, is_self: bool, level: i32) -> bool {
     use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL,
-    };
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
     let target: HANDLE = if handle != 0 {
         handle as HANDLE
     } else if is_self {
@@ -963,13 +987,12 @@ fn set_thread_priority_os(handle: usize, is_self: bool, above_normal: bool) -> b
     } else {
         return false;
     };
-    let level = if above_normal { THREAD_PRIORITY_ABOVE_NORMAL } else { THREAD_PRIORITY_NORMAL };
     // SAFETY: `target` is either this thread's pseudo-handle or a live worker handle.
     unsafe { SetThreadPriority(target, level) != 0 }
 }
 
 #[cfg(not(windows))]
-fn set_thread_priority_os(_handle: usize, _is_self: bool, _above_normal: bool) -> bool {
+fn set_thread_level_os(_handle: usize, _is_self: bool, _level: i32) -> bool {
     false
 }
 
@@ -1049,7 +1072,7 @@ impl WorkerSlot {
     fn boost_if_epoch(&self, ep: u64, is_self: bool, blocked: bool) -> bool {
         self.boost_if_epoch_with(ep, is_self, |handle, own, above| {
             let limit = boost_limit(stream_pressure(), blocked);
-            reserve_boost(&BOOSTED_WORKERS, limit, || set_thread_priority_os(handle, own, above))
+            reserve_boost(&BOOSTED_WORKERS, limit, || set_demand_priority_os(handle, own, above))
         })
     }
 
@@ -1243,6 +1266,31 @@ fn boost_owner(rec: &Recording, blocked: bool) {
     let packed = rec.owner.load(Acquire);
     if let Some((slot, ep)) = unpack_owner(packed) {
         WORKER_SLOTS[slot].boost_if_epoch(ep, false, blocked);
+    }
+}
+
+/// How many title threads are blocked on translators now ([`submitted`],
+/// [`Recording::wait`]). Read by the DirectStorage workers' yield
+/// (`LARP_DSTORAGE_YIELD_MS`).
+static WAITING_ON_TRANSLATORS: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether a title thread is blocked on list translators now.
+pub fn translators_awaited() -> bool {
+    WAITING_ON_TRANSLATORS.load(Relaxed) != 0
+}
+
+struct AwaitingTranslators;
+
+impl AwaitingTranslators {
+    fn begin() -> Self {
+        WAITING_ON_TRANSLATORS.fetch_add(1, AcqRel);
+        Self
+    }
+}
+
+impl Drop for AwaitingTranslators {
+    fn drop(&mut self) {
+        WAITING_ON_TRANSLATORS.fetch_sub(1, Release);
     }
 }
 
@@ -1502,6 +1550,7 @@ impl Recording {
                 return;
             }
             // A claim can race the worker that takes the next chunk.
+            let _awaiting = AwaitingTranslators::begin();
             self.wait_for_change(inner, whole, std::time::Duration::from_millis(2));
         }
     }
@@ -1519,6 +1568,7 @@ impl Recording {
         // Publish the waiter before donating so the next chunk cannot
         // mistake this for a completed external call and immediately demote.
         boost_owner(self, true);
+        let _awaiting = AwaitingTranslators::begin();
         let (mut inner, result) = self.moved.wait_timeout(inner, timeout).unwrap_or_else(|e| e.into_inner());
         self.waiters.fetch_sub(1, Release);
         if !whole {
@@ -2191,6 +2241,9 @@ fn submitted_prefix(lists: &[This], mut send: Option<impl FnOnce(&[This])>) -> V
     let closed_us = if threshold != 0 { thin_t0.elapsed().as_micros() as u64 } else { 0 };
     let incomplete = pending.len();
     if !pending.is_empty() {
+        // While this thread sleeps on translators, DirectStorage workers may
+        // yield to them (`LARP_DSTORAGE_YIELD_MS`).
+        let _awaiting = AwaitingTranslators::begin();
         // Immediately elevate any worker already translating an in-flight
         // recording from this batch so it runs in parallel with our inline work.
         if demand_boost {
@@ -3404,6 +3457,28 @@ const MINE: [(usize, *const ()); 56] = [
 #[cfg(test)]
 mod scheduler_tests {
     use super::*;
+
+    #[test]
+    fn demand_boost_level_reads_its_switch() {
+        for asked in [None, Some(""), Some("above"), Some("1"), Some("x")] {
+            assert_eq!(boost_level_for(asked), 1);
+        }
+        for asked in ["highest", " HIGHEST ", "2"] {
+            assert_eq!(boost_level_for(Some(asked)), 2);
+        }
+    }
+
+    #[test]
+    fn awaiting_translators_marker_is_visible_and_balances() {
+        assert!(!translators_awaited());
+        let first = AwaitingTranslators::begin();
+        assert!(translators_awaited());
+        let second = AwaitingTranslators::begin();
+        drop(first);
+        assert!(translators_awaited());
+        drop(second);
+        assert!(!translators_awaited());
+    }
 
     #[test]
     fn normal_unthrottled_changes_only_priority() {
